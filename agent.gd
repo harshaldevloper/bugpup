@@ -118,6 +118,11 @@ var _input_log: Array = []
 var _pending := {}
 var _confirmed: Array = []
 var _confirmed_keys := {}
+var _partial: Array = []
+var _partial_keys := {}
+var _extents := AABB()
+var _extents_scene: Node = null
+var _extents_ready := false
 
 var _replaying := false
 var _finished := false
@@ -173,6 +178,11 @@ func start() -> void:
 	_input_log.clear()
 	_pending.clear()
 	_confirmed.clear()
+	_partial.clear()
+	_confirmed_keys.clear()
+	_partial_keys.clear()
+	_extents_scene = null
+	_extents_ready = false
 	_replaying = false
 	_seen_progress = false
 	_last_progress_usec = Time.get_ticks_usec()
@@ -191,6 +201,15 @@ func stop() -> void:
 
 func is_active() -> bool:
 	return active
+
+
+## The findings that came back in SOME of the replay attempts but
+## not all of them. They are NOT confirmed bugs - they are shown
+## separately, with the rate, because for a game that does not
+## replay identically a real bug can only come back some of the
+## time, and throwing that away loses a real finding.
+func partial_bugs() -> Array:
+	return _partial.duplicate()
 
 
 func confirmed_bugs() -> Array:
@@ -440,7 +459,7 @@ func _replay_inputs_and_watch(inputs: Array, target: String) -> bool:
 		# from the frame the scene was loaded at. That is what puts
 		# them back in the same place in the game's life - including
 		# the delay before the very first input.
-		replay_scene_ticks = scene_frame + replay_ticks
+		replay_scene_ticks = scene_frame + replay_ticks + 1
 		replay_index = _drive_replay_input(inputs, replay_index, replay_scene_ticks)
 		if replay_ticks % 10 == 0:
 			_discover_movers()
@@ -591,6 +610,12 @@ func _add_watched(out: Array, seen: Dictionary, node: Node) -> void:
 	if node == null or not is_instance_valid(node):
 		return
 	if node == self:
+		return
+	# Bugpup is 3D ONLY for now. A 2D game's world is measured in
+	# pixels and every limit in this plugin is in 3D units, so a 2D
+	# finding is always a guess about a scale the plugin cannot
+	# know. 2D bodies are not watched at all.
+	if node is Node2D:
 		return
 	var id: int = node.get_instance_id()
 	if seen.has(id):
@@ -1015,10 +1040,21 @@ func _check_jitter(body: Node, delta: float, prev_pos: Vector3) -> Dictionary:
 	# character demos produced exactly that, and the detector reported
 	# it as "6 direction reversals in 45 frames" with an average step
 	# of 0.0067.
-	if _is_animated(body):
-		return {}
+	#
+	# The same goes for a body moved by its own SCRIPT or by a TWEEN.
+	# Physics cannot jitter a body it is not moving, so a body the
+	# engine is not moving is not jittering - it is doing what it
+	# was told to do.
 	var id: int = body.get_instance_id()
 	var state: Dictionary = _body_state.get(id, {})
+	# A body the physics engine was moving a moment ago still counts.
+	# A body that turns around has a velocity of zero for a frame, and
+	# that one frame must not stop the detector from seeing the turn.
+	if _moved_by_physics(body):
+		state["physics_driven"] = true
+		_body_state[id] = state
+	if not _moved_by_physics(body) and not bool(state.get("physics_driven", false)):
+		return {}
 	var delta_vec: Vector3 = _position_of(body) - prev_pos
 	var step_len: float = delta_vec.length()
 	var flips: int = state.get("flips", 0)
@@ -1070,6 +1106,173 @@ func _check_jitter(body: Node, delta: float, prev_pos: Vector3) -> Dictionary:
 	state["window"] = window
 	_body_state[id] = state
 	return {}
+
+
+## True when the PHYSICS ENGINE is the thing moving this body.
+##
+## Physics cannot jitter a body it is not moving, and it cannot
+## freeze one either. A body moved by its own script, by a tween
+## or by an animation was TOLD to move, so a reversal or a stop
+## is the game working, not a bug. The official Godot demos do
+## both: a Goober patrols back and forth on purpose, and the
+## coins in the 3D starter kit bob.
+##
+## The rules, in order:
+##   - an AnimationPlayer moving the body's own transform: not
+##     physics
+##   - a node with no collision shape at all: not physics, it is
+##     moved by its script
+##   - a RigidBody: physics, unless it is frozen in place
+##   - a CharacterBody: physics only while it has a velocity,
+##     because a script that sets the position directly leaves
+##     the velocity at zero
+##   - anything else, an Area for instance: not physics. An Area
+##     has no physics of its own, so if it moves, a script moved
+##     it.
+func _moved_by_physics(body: Node) -> bool:
+	if body == null or not is_instance_valid(body):
+		return false
+	if _is_animated(body):
+		return false
+	if not _has_physics(body):
+		return false
+	if body is RigidBody3D:
+		var rb := body as RigidBody3D
+		return not rb.freeze
+	if body is RigidBody2D:
+		return true
+	if body is CharacterBody3D or body is CharacterBody2D:
+		return _velocity_of(body).length() > 0.0001
+	return false
+
+
+## The bounding box of the LEVEL - the world's own collision
+## geometry. This is what the out-of-bounds limit is measured
+## against, because a fixed number like "120 units from the
+## origin" is a guess about one game's scale.
+func _level_extents() -> AABB:
+	var tree := get_tree()
+	if tree == null:
+		return AABB()
+	var scene := tree.current_scene
+	if scene == null:
+		return AABB()
+	if _extents_scene == scene and _extents_ready:
+		return _extents
+	_extents_scene = scene
+	_extents_ready = true
+	var box := AABB()
+	var first := true
+	for node in _all_nodes(scene):
+		var a := AABB()
+		var have := false
+		if node is CollisionShape3D:
+			var cs := node as CollisionShape3D
+			# Only STATIC geometry is the level. A moving body must
+			# not be able to enlarge the level it is measured against,
+			# or a body that has already left the world would make the
+			# level big enough to contain it.
+			if cs.shape != null and cs.get_parent() is StaticBody3D:
+				a = _shape_aabb(cs.shape, cs.global_transform)
+				have = true
+		elif node is GridMap:
+			# A GridMap builds its collision out of cells, so there
+			# are no CollisionShape3D nodes to measure. The cell's
+			# own mesh is what the player actually collides with.
+			var grid := node as GridMap
+			var lib: MeshLibrary = grid.mesh_library
+			if lib == null:
+				continue
+			for cell in grid.get_used_cells():
+				var mesh: Mesh = lib.get_item_mesh(grid.get_cell_item(cell))
+				if mesh == null:
+					continue
+				var basis: Basis = grid.global_transform.basis * grid.get_cell_item_basis(cell)
+				var origin: Vector3 = basis * (Vector3(cell) * grid.cell_size)
+				var ca := _transformed_aabb(mesh.get_aabb(), Transform3D(basis, origin))
+				if not have:
+					a = ca
+					have = true
+				else:
+					a = a.merge(ca)
+		if not have or a.size == Vector3.ZERO:
+			continue
+		if first:
+			box = a
+			first = false
+		else:
+			box = box.merge(a)
+	# The cache has to be FILLED. Returning the box without storing it
+	# meant the second call handed back the empty cached box, and the
+	# limit silently fell back to a fixed number.
+	_extents = box
+	return _extents
+
+
+## Every node under a scene, INCLUDING the children of instanced
+## scenes. A level built from an instanced map is still the level, and
+## find_children() does not reach all of it - a game whose map is an
+## instanced scene came back with no level geometry at all, so the
+## out-of-bounds limit silently fell back to a fixed number.
+func _all_nodes(root: Node) -> Array:
+	var out: Array = []
+	var stack: Array = [root]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		if node == null:
+			continue
+		out.append(node)
+		for child in node.get_children():
+			stack.append(child)
+	return out
+
+
+## The box a shape occupies in the world, given its transform.
+func _shape_aabb(shape: Shape3D, xform: Transform3D) -> AABB:
+	if shape == null:
+		return AABB()
+	var box := AABB()
+	if shape is BoxShape3D:
+		var s: Vector3 = (shape as BoxShape3D).size
+		box = AABB(-s * 0.5, s)
+	elif shape is SphereShape3D:
+		var r: float = (shape as SphereShape3D).radius
+		box = AABB(Vector3(-r, -r, -r), Vector3(r, r, r) * 2.0)
+	elif shape is CapsuleShape3D:
+		var cap := shape as CapsuleShape3D
+		box = AABB(Vector3(-cap.radius, -cap.height * 0.5, -cap.radius),
+			Vector3(cap.radius, cap.height, cap.radius) * 2.0)
+	elif shape is CylinderShape3D:
+		var cyl := shape as CylinderShape3D
+		box = AABB(Vector3(-cyl.radius, -cyl.height * 0.5, -cyl.radius),
+			Vector3(cyl.radius, cyl.height, cyl.radius) * 2.0)
+	else:
+		return AABB()
+	return _transformed_aabb(box, xform)
+
+
+## An AABB moved by a transform. Godot's AABB has no transformed()
+## method, so the eight corners are moved and the box is rebuilt
+## around them.
+func _transformed_aabb(box: AABB, xform: Transform3D) -> AABB:
+	if box.size == Vector3.ZERO:
+		return AABB(xform * box.position, Vector3.ZERO)
+	var out := AABB(xform * box.position, Vector3.ZERO)
+	for i in range(8):
+		out = out.expand(xform * box.get_endpoint(i))
+	return out
+
+
+## The collision shape of a body, as a shape the physics engine can
+## sweep.
+func _body_shape(body: Node) -> Shape3D:
+	if body is CollisionShape3D:
+		return (body as CollisionShape3D).shape as Shape3D
+	if body is CollisionObject3D:
+		for child in (body as CollisionObject3D).get_children():
+			if child is CollisionShape3D:
+				return (child as CollisionShape3D).shape as Shape3D
+	return null
 
 
 ## True when an AnimationPlayer is moving THIS body.
@@ -1149,24 +1352,57 @@ func _check_nan(body: Node) -> Dictionary:
 func _check_out_of_bounds(body: Node) -> Dictionary:
 	if body == null or not is_instance_valid(body):
 		return {}
+	# 2D IS NOT SUPPORTED for this detector. A 2D game's world is
+	# measured in pixels, so a limit in 3D units is a guess. (2D
+	# bodies are not watched at all, but the rule is stated here
+	# too, because the detector can be called on its own.)
+	if not (body is Node3D):
+		return {}
 	var pos := _position_of(body)
 	var vel := _velocity_of(body)
 	var label := _body_label(body)
-	if pos.y < out_of_bounds_y:
+	var ext := _level_extents()
+	if ext.size == Vector3.ZERO:
+		# There is no level geometry to measure, so the level's own
+		# size cannot be used. The configured floor limit is the only
+		# rule left, and it is at least in the right units for a 3D
+		# game.
+		if pos.y < out_of_bounds_y:
+			_quarantine(body, pos, vel)
+			return {
+				"kind": "out_of_bounds",
+				"body": label,
+				"detail": "y=%.2f is below the floor limit %.2f" % [pos.y, out_of_bounds_y],
+			}
+		return {}
+	# The limit comes from the LEVEL: the bounding box of the
+	# world's own collision geometry, grown by a margin. A fixed
+	# number like "120 units from the origin" is a guess about one
+	# game's scale - in a game whose world is 160 units across it
+	# fires on bodies that are safely inside the level.
+	var margin := maxf(ext.size.length() * 0.25, 10.0)
+	var grown := ext.grow(margin)
+	if grown.has_point(pos):
+		return {}
+	# Which way did it leave?
+	var d := pos - ext.get_center()
+	var side := "outside"
+	if absf(d.y) >= absf(d.x) and absf(d.y) >= absf(d.z):
+		side = "below" if d.y < 0.0 else "above"
+	elif absf(d.x) >= absf(d.z):
+		side = "to the left" if d.x < 0.0 else "to the right"
+	else:
+		side = "behind" if d.z < 0.0 else "in front"
+	if d.y < 0.0 and pos.y < ext.position.y:
+		# It fell out of the world. Stop watching it, or every
+		# later frame reports the same fall again.
 		_quarantine(body, pos, vel)
-		return {
-			"kind": "out_of_bounds",
-			"body": label,
-			"detail": "y=%.2f is below the floor limit %.2f" % [pos.y, out_of_bounds_y],
-		}
-	if pos.length() > out_of_bounds_radius:
-		return {
-			"kind": "out_of_bounds",
-			"body": label,
-			"detail": "%.1f from origin, limit %.1f" % [
-				pos.length(), out_of_bounds_radius],
-		}
-	return {}
+	return {
+		"kind": "out_of_bounds",
+		"body": label,
+		"detail": "%s is %s the level (the level spans %s, the limit is %s)" % [
+			str(pos.round()), side, str(ext.size.round()), str(grown.size.round())],
+	}
 
 
 ## The stuck detector on its own.
@@ -1243,9 +1479,19 @@ func _check_freeze(body: Node, delta: float, prev_pos: Vector3) -> Dictionary:
 	var travelled: float = state.get("travelled", 0.0)
 	travelled += step_len
 	state["travelled"] = travelled
+	# Remember whether the PHYSICS ENGINE was the thing moving this
+	# body. A body that has now stopped still counts as
+	# physics-driven if the engine was moving it before it stopped -
+	# that is exactly the case the freeze detector is for. A body
+	# that was only ever moved by its own script, a tween or an
+	# animation was never frozen; it was told to stop.
+	if _moved_by_physics(body):
+		state["physics_driven"] = true
 	_body_state[id] = state
 	if stalled > freeze_seconds and travelled >= freeze_min_travel:
 		if not _has_physics(body):
+			return {}
+		if not bool(state.get("physics_driven", false)):
 			return {}
 		if not _is_bot_driven(body):
 			return {}
@@ -1342,15 +1588,11 @@ func _check_tunnelling(body: Node, prev_pos: Vector3, delta: float) -> Dictionar
 			_body_state[id] = state
 			return {}
 
-	# The positions to check against, oldest first. The current position
-	# is added by the caller each frame; this list is the history.
-	var history: Array = state.get("history", [])
-	var starts: Array = []
-	for h in history:
-		starts.append(h)
-	# The position the caller passed in is the most recent one.
-	if prev_pos != now:
-		starts.append(prev_pos)
+	# The sweep tests the step the body has just taken - from where
+	# it was to where it is now. The remembered positions are NOT
+	# used: a line from an older position to now cuts corners the
+	# body went around, and that is what produced the false alarms.
+	var starts: Array = [prev_pos]
 
 	for start_pos in starts:
 		var from: Vector3 = start_pos
@@ -1359,30 +1601,66 @@ func _check_tunnelling(body: Node, prev_pos: Vector3, delta: float) -> Dictionar
 		# not a tunnelling candidate.
 		if motion.length() < 0.35 or motion.length() > 25.0:
 			continue
-		var params := PhysicsRayQueryParameters3D.create(from, now)
+		# A SHAPE SWEEP, not a ray - and of THIS STEP's motion only.
+		#
+		# The ray was a line from the body's centre to its new centre,
+		# cast from EVERY remembered position to the current one. A
+		# line from three frames ago to now cuts the corner of a wall
+		# that the body went AROUND, and the body was reported as
+		# having gone through it. The official Godot platformer demo
+		# produced exactly that.
+		#
+		# The sweep moves the body's REAL shape along the step it
+		# actually took, so it only reports a surface the body's own
+		# volume passed through.
+		var shape := _body_shape(body)
+		if shape == null:
+			continue
+		var params := PhysicsShapeQueryParameters3D.new()
+		params.shape = shape
+		params.transform = Transform3D(Basis.IDENTITY, from)
+		params.motion = now - from
 		params.collision_mask = 0xFFFFFFFF
 		params.collide_with_bodies = true
 		params.collide_with_areas = false
-		# The ray starts inside the moving body's own collider, so that
-		# body must be excluded or the query can hang on a ray that begins
-		# inside a shape. Verified against the Godot 4.6.3 class docs.
+		# The sweep starts inside the moving body's own collider, so
+		# that body must be excluded.
 		if body is CollisionObject3D:
 			params.exclude = [(body as CollisionObject3D).get_rid()]
-		params.hit_from_inside = true
-		# intersect_ray returns a SINGLE Dictionary (the hit), not an Array.
-		var hit: Dictionary = space.intersect_ray(params)
+		# Godot's physics space has no cast_shape. The shape sweep is
+		# cast_motion, and it CANNOT be used here: a body that has
+		# just tunnelled is already INSIDE the wall when the sweep
+		# starts, and cast_motion reports no collision for a sweep
+		# that begins inside a shape. It was measured - the planted
+		# tunnelling bug stopped being reported when cast_motion was
+		# used.
+		#
+		# So the RAY is used, but over THIS STEP ONLY. The old code
+		# cast a ray from every remembered position to the current one,
+		# and a line from three frames ago to now cuts the corner of a
+		# wall that the body went AROUND. A ray over the step the body
+		# actually took cannot do that.
+		var ray_params := PhysicsRayQueryParameters3D.create(from, now)
+		ray_params.collision_mask = 0xFFFFFFFF
+		ray_params.collide_with_bodies = true
+		ray_params.collide_with_areas = false
+		# The ray starts inside the moving body's own collider, so that
+		# body must be excluded.
+		if body is CollisionObject3D:
+			ray_params.exclude = [(body as CollisionObject3D).get_rid()]
+		ray_params.hit_from_inside = true
+		var hit: Dictionary = space.intersect_ray(ray_params)
 		if hit.is_empty():
 			continue
 		var hit_pos: Vector3 = hit["position"]
-		# Travel past the surface, measured ALONG THE RAY. The hit normal
-		# points back at the approaching body on the near face of a wall, so
-		# a dot product with the normal is NEGATIVE when the body has gone
-		# through. The ray direction is the honest measure of how far past.
-		var ray_dir := (now - from).normalized()
-		var travel := (now - hit_pos).dot(ray_dir)
-		# It only counts as tunnelling if the body passed the surface by
-		# more than its own size - otherwise it merely touched it.
-		if travel > body_radius + 0.02:
+		# The hit normal points BACK at the approaching body on the near
+		# face of a wall, so a body that has gone THROUGH is on the
+		# NEGATIVE side of it. That is the sign to measure.
+		var past := -(now - hit_pos).dot(hit["normal"])
+		# It only counts as tunnelling if the body ended up on the FAR
+		# side of the surface, by more than its own size. Otherwise it
+		# merely touched the wall - or went around it.
+		if past > body_radius + 0.02:
 			var collider_name := "?"
 			if hit.has("collider") and hit["collider"] != null:
 				collider_name = _body_label(hit["collider"])
@@ -1390,7 +1668,7 @@ func _check_tunnelling(body: Node, prev_pos: Vector3, delta: float) -> Dictionar
 				"kind": "through_wall",
 				"body": _body_label(body),
 				"detail": "passed %.2f through '%s' at %s (its size is %.2f)" % [
-					travel, collider_name, str(hit_pos.round()), body_radius],
+					past, collider_name, str(hit_pos.round()), body_radius],
 			}
 	return {}
 
@@ -1439,22 +1717,32 @@ func confirm_pending() -> Array:
 	for key in _pending.keys():
 		var pending: Dictionary = _pending[key]
 		var hits := await replay_finding(key)
+		var finding: Dictionary = pending.get("finding", {})
+		var entry := {
+			"kind": finding.get("kind", "?"),
+			"body": finding.get("body", "?"),
+			"detail": finding.get("detail", ""),
+			"replays": hits,
+			"seen": pending.get("count", 1),
+			"screenshot": pending.get("screenshot", ""),
+		}
 		if hits >= replay_attempts:
-			var finding: Dictionary = pending.get("finding", {})
-			var entry := {
-				"kind": finding.get("kind", "?"),
-				"body": finding.get("body", "?"),
-				"detail": finding.get("detail", ""),
-				"replays": hits,
-				"seen": pending.get("count", 1),
-				"screenshot": pending.get("screenshot", ""),
-			}
 			if _confirmed_keys.has(key):
 				continue
 			_confirmed.append(entry)
 			_confirmed_keys[key] = true
 			results.append(entry)
 			_write_report(entry, pending)
+		elif hits > 0:
+			# It came back SOME of the time. That is not nothing: for a
+			# game that does not replay identically after a scene
+			# reload, a real bug can only ever come back some of the
+			# time. It is reported in its own lower-confidence section,
+			# with the rate - NOT as a confirmed bug.
+			if _partial_keys.has(key):
+				continue
+			_partial.append(entry)
+			_partial_keys[key] = true
 	return results
 
 

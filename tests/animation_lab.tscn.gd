@@ -11,10 +11,11 @@ extends Node3D
 ##      them as "6 direction reversals in 45 frames" with an average
 ##      step of 0.0067. It must NOT be reported.
 ##
-##   2. the SCRIPTED body - a plain Node3D moved by this scene's own
-##      script, oscillating the same way. Nothing animates it, so its
-##      movement is the game's own doing and a real oscillation is a
-##      real bug. It MUST still be reported.
+##   2. the PHYSICS body - a CharacterBody3D moved through the physics
+##      engine (a velocity and move_and_slide), oscillating the same
+##      way. Nothing animates it, so its movement is the physics
+##      engine's own doing and a real oscillation is a real bug. It
+##      MUST still be reported.
 ##
 ## The second one is the control. A "fix" that simply stopped reporting
 ## jitter would pass the first case and fail this one.
@@ -27,7 +28,7 @@ const PERIOD_FRAMES := 7.5
 const AMPLITUDE := 0.05
 
 var _animated: CharacterBody3D
-var _scripted: Node3D
+var _scripted: CharacterBody3D
 var _frames := 0
 
 
@@ -73,8 +74,14 @@ func _build_animated() -> void:
 
 
 func _build_scripted() -> void:
-	_scripted = Node3D.new()
+	_scripted = CharacterBody3D.new()
 	_scripted.name = "ScriptedBody"
+	var shape := CollisionShape3D.new()
+	var capsule := CapsuleShape3D.new()
+	capsule.radius = 0.4
+	capsule.height = 2.1
+	shape.shape = capsule
+	_scripted.add_child(shape)
 	_scripted.position = Vector3(0.0, 0.0, 4.0)
 	add_child(_scripted)
 
@@ -83,6 +90,10 @@ func _physics_process(_delta: float) -> void:
 	_frames += 1
 	if _scripted == null:
 		return
-	# The same oscillation, but driven by the scene's own script.
+	# The same oscillation, but driven THROUGH the physics engine, so
+	# that it is still a body the physics engine is moving. This is
+	# the control: if the jitter detector stopped working, this body
+	# would stop being reported too.
 	var phase := float(_frames) / PERIOD_FRAMES
-	_scripted.position = Vector3(0.0, AMPLITUDE * sin(phase * TAU), 4.0)
+	_scripted.velocity.y = AMPLITUDE * TAU / PERIOD_FRAMES * 60.0 * cos(phase * TAU)
+	_scripted.move_and_slide()

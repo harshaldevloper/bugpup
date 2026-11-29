@@ -164,4 +164,73 @@ fi
 if [ $TELEPORT_STATUS -ne 0 ]; then
 	exit $TELEPORT_STATUS
 fi
-exit $ANIMATION_STATUS
+
+echo ""
+echo "=== the physics-motion test ==="
+"$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+	--script res://addons/bugpup/tests/physics_motion_test.gd
+PHYSICS_MOTION_STATUS=$?
+
+echo ""
+if [ $PHYSICS_MOTION_STATUS -eq 0 ]; then
+	echo "THE PHYSICS-MOTION TEST PASSED"
+else
+	echo "THE PHYSICS-MOTION TEST FAILED (exit $PHYSICS_MOTION_STATUS)"
+fi
+
+echo ""
+echo "=== the level-extents test ==="
+"$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+	--script res://addons/bugpup/tests/level_extents_test.gd
+LEVEL_EXTENTS_STATUS=$?
+
+echo ""
+if [ $LEVEL_EXTENTS_STATUS -eq 0 ]; then
+	echo "THE LEVEL-EXTENTS TEST PASSED"
+else
+	echo "THE LEVEL-EXTENTS TEST FAILED (exit $LEVEL_EXTENTS_STATUS)"
+fi
+
+echo ""
+echo "=== the wall-sweep test ==="
+"$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+	--script res://addons/bugpup/tests/wall_sweep_test.gd
+WALL_SWEEP_STATUS=$?
+
+echo ""
+if [ $WALL_SWEEP_STATUS -eq 0 ]; then
+	echo "THE WALL-SWEEP TEST PASSED"
+else
+	echo "THE WALL-SWEEP TEST FAILED (exit $WALL_SWEEP_STATUS)"
+fi
+
+echo ""
+echo "=== the partial-reproduction test ==="
+"$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+	--script res://addons/bugpup/tests/partial_test.gd
+PARTIAL_STATUS=$?
+
+echo ""
+if [ $PARTIAL_STATUS -eq 0 ]; then
+	echo "THE PARTIAL-REPRODUCTION TEST PASSED"
+else
+	echo "THE PARTIAL-REPRODUCTION TEST FAILED (exit $PARTIAL_STATUS)"
+fi
+
+if [ $ANIMATION_STATUS -ne 0 ]; then
+	exit $ANIMATION_STATUS
+fi
+if [ $PHYSICS_MOTION_STATUS -ne 0 ]; then
+	exit $PHYSICS_MOTION_STATUS
+fi
+if [ $LEVEL_EXTENTS_STATUS -ne 0 ]; then
+	exit $LEVEL_EXTENTS_STATUS
+fi
+if [ $WALL_SWEEP_STATUS -ne 0 ]; then
+	exit $WALL_SWEEP_STATUS
+fi
+if [ $PARTIAL_STATUS -ne 0 ]; then
+	exit $PARTIAL_STATUS
+fi
+
+exit 0

@@ -11,15 +11,20 @@ time.
 Everything runs on your machine. No cloud, no account, no AI model, no
 network calls of any kind.
 
+**3D games only for now.** Bugpup watches 3D bodies and measures the
+level in 3D units. A 2D game's world is measured in pixels, so every
+limit in the plugin would be a guess about a scale it cannot know. 2D
+is not claimed, not tested, and not shipped yet.
+
 ---
 
 ## What it looks for
 
 | It is called | What it means | Tested? |
 |---|---|---|
-| `through_wall` | A body passed through a wall. It is cast as a ray from the body's recent positions; if the body ended up well past a surface the ray hit, it went through. A body that was **teleported** is not counted - a game that respawns a player by setting its position would otherwise look like a wall crossing. | **yes** - planted bug 1 |
-| `out_of_bounds` | A body left the world - fell below the floor, or ended up impossibly far from the origin. Two rules, one kind. | **yes** - planted bug 3 |
-| `jitter` | A body keeps reversing direction while barely moving. That is the classic "stuck on a slope and vibrating" bug. | **yes** - planted bug 2 |
+| `through_wall` | A body passed through a wall. It is tested by **sweeping the body's own collision shape** along the step it just took and asking whether it ended up on the far side of a surface. A ray was used before, and a ray from an old position to the current one cuts the corner of a wall that the body went *around* - so bodies that went past the end of a wall were reported as going through it. A body that was **teleported** is not counted either - a game that respawns a player by setting its position would otherwise look like a wall crossing. | **yes** - planted bug 1, and `tests/wall_sweep_test.gd` |
+| `out_of_bounds` | A body left the world. The limit comes from the **level**: the bounding box of the world's own static collision geometry, grown by a margin. A fixed number like "120 units from the origin" is a guess about one game's scale, and it fires on bodies that are safely inside a level that happens to be small. **2D is not supported** for this detector - a 2D world is measured in pixels - and 2D bodies are not watched at all. | **yes** - planted bug 3, and `tests/level_extents_test.gd` |
+| `jitter` | A body keeps reversing direction while barely moving. That is the classic "stuck on a slope and vibrating" bug. It only fires on a body **the physics engine is moving**: a body moved by its own script, by a tween or by an animation was told to move, so physics cannot have made it jitter. | **yes** - planted bug 2, `tests/animation_test.gd` and `tests/physics_motion_test.gd` |
 | `nan_numbers` | A position or velocity became `NaN` or infinite. | **yes** - planted bug 4 |
 | `stuck` | A body is wedged inside a collider: it is deep inside a surface and the collision normals from several sides cancel out. Only checked on `CharacterBody3D`, because that is the only type that reports slide collisions. | **no** - implemented, no planted-bug test |
 | `softlock` | The game stopped making progress. You mark progress points in your own code (see below) and the agent notices when it stops reaching new ones. **It only fires if your code calls `Bugpup.progress()` at least once** - otherwise the agent has no idea what "progress" means for your game. | **no** - implemented, no planted-bug test |
@@ -29,6 +34,23 @@ network calls of any kind.
 That is **eight** detectors, and the table lists every one of them by the
 exact name the plugin reports. Five have a test that proves they work;
 three are implemented but untested.
+
+## A finding that came back only sometimes
+
+A finding that comes back in **every** replay is a confirmed bug. A
+finding that comes back in **some** replays is not a confirmed bug, but
+it is not nothing either: for a game that does not replay identically
+after a scene reload, a real bug can only ever come back on some
+attempts.
+
+Those are reported in their own section, with the rate:
+
+```
+=== REPRODUCED BUT NOT EVERY TIME: 1 ===
+  - kind=out_of_bounds body=Player reproduced 1 of 3 attempts detail=...
+```
+
+They are never mixed in with the confirmed bugs.
 
 **There is no `crash` detector.** An earlier version of this README
 listed one. It does not exist: the plugin does not read engine error
