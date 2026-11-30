@@ -93,6 +93,7 @@ func _init() -> void:
 	var inside_reported := _reported(bugs, "InsideBody", "out_of_bounds")
 	var old_limit_reported := _reported(bugs, "OldLimitBody", "out_of_bounds")
 	var two_dee_reported := _reported(bugs, "TwoDeeBody", "out_of_bounds")
+	var child_reported := _reported(bugs, "OutsideBodyChild", "out_of_bounds")
 
 	print("")
 	print("=== THE ASSERTIONS ===")
@@ -100,8 +101,10 @@ func _init() -> void:
 	print("  the body inside the level was NOT reported:  ", not inside_reported)
 	print("  the body at 300 units was NOT reported:     ", not old_limit_reported)
 	print("  the 2D body was NOT reported:               ", not two_dee_reported)
+	print("  the child body was NOT reported separately:  ", not child_reported)
 
-	var ok := outside_reported and (not inside_reported) and (not old_limit_reported) and (not two_dee_reported)
+	var ok := (outside_reported and (not inside_reported) and (not old_limit_reported)
+		and (not two_dee_reported) and (not child_reported))
 
 	print("")
 	if ok:
@@ -117,6 +120,8 @@ func _init() -> void:
 			print("  a body 300 units out was reported, so the old fixed limit is still in use.")
 		if two_dee_reported:
 			print("  a 2D body was reported, but 2D is not supported.")
+		if child_reported:
+			print("  a body inside another body was reported separately.")
 		quit(1)
 
 

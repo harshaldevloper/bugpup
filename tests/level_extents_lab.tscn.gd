@@ -26,15 +26,36 @@ func _ready() -> void:
 
 
 func _build_floor() -> void:
+	# The floor is a CONVEX shape, the way a level's collision is
+	# baked when it is imported from a mesh. The limit has to be
+	# measured from a shape like that too.
 	var floor_body := StaticBody3D.new()
 	floor_body.name = "Floor"
 	var shape := CollisionShape3D.new()
-	var box := BoxShape3D.new()
-	box.size = Vector3(FLOOR_SIZE, 1.0, FLOOR_SIZE)
-	shape.shape = box
+	var convex := ConvexPolygonShape3D.new()
+	var h := FLOOR_SIZE * 0.5
+	convex.points = PackedVector3Array([
+		Vector3(-h, -0.5, -h), Vector3(h, -0.5, -h),
+		Vector3(h, -0.5, h), Vector3(-h, -0.5, h),
+		Vector3(-h, 0.5, -h), Vector3(h, 0.5, -h),
+		Vector3(h, 0.5, h), Vector3(-h, 0.5, h),
+	])
+	shape.shape = convex
 	floor_body.add_child(shape)
 	floor_body.position = Vector3(0.0, -0.5, 0.0)
 	add_child(floor_body)
+
+	# A second, box-shaped platform, so the plain box path is covered
+	# as well.
+	var shelf := StaticBody3D.new()
+	shelf.name = "Shelf"
+	var shelf_shape := CollisionShape3D.new()
+	var shelf_box := BoxShape3D.new()
+	shelf_box.size = Vector3(4.0, 1.0, 4.0)
+	shelf_shape.shape = shelf_box
+	shelf.add_child(shelf_shape)
+	shelf.position = Vector3(10.0, 0.5, 0.0)
+	add_child(shelf)
 
 
 func _build_body(name: String, at: Vector3) -> void:
@@ -47,6 +68,17 @@ func _build_body(name: String, at: Vector3) -> void:
 	body.add_child(shape)
 	body.position = at
 	add_child(body)
+	# A body that is PART of the body above it, the way a Hurtbox is
+	# part of a Player. When the outer body leaves the level this one
+	# goes with it, and it must not be reported a second time.
+	var child := Area3D.new()
+	child.name = name + "Child"
+	var child_shape := CollisionShape3D.new()
+	var child_sphere := SphereShape3D.new()
+	child_sphere.radius = 0.5
+	child_shape.shape = child_sphere
+	child.add_child(child_shape)
+	body.add_child(child)
 
 
 func _build_2d() -> void:

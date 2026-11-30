@@ -583,6 +583,21 @@ func _has_physics(body: Node) -> bool:
 	return false
 
 
+## True if one of this node's ancestors is a physics body.
+##
+## A Hurtbox under a Player is PART of the Player. When the player
+## falls out of the world its Hurtbox, Hitbox and LootArea fall with
+## it, and reporting all four is one bug reported four times. The
+## ancestor is the one that is reported.
+func _has_body_ancestor(node: Node) -> bool:
+	var parent := node.get_parent()
+	while parent != null:
+		if parent is PhysicsBody3D or parent is PhysicsBody2D:
+			return true
+		parent = parent.get_parent()
+	return false
+
+
 ## True if the game has told the agent to leave this body alone.
 ##
 ## A game can opt a body out two ways:
@@ -616,6 +631,10 @@ func _add_watched(out: Array, seen: Dictionary, node: Node) -> void:
 	# finding is always a guess about a scale the plugin cannot
 	# know. 2D bodies are not watched at all.
 	if node is Node2D:
+		return
+	# A body inside another body is part of it, and the outer one is
+	# the one that gets reported.
+	if _has_body_ancestor(node):
 		return
 	var id: int = node.get_instance_id()
 	if seen.has(id):
@@ -1246,6 +1265,19 @@ func _shape_aabb(shape: Shape3D, xform: Transform3D) -> AABB:
 		var cyl := shape as CylinderShape3D
 		box = AABB(Vector3(-cyl.radius, -cyl.height * 0.5, -cyl.radius),
 			Vector3(cyl.radius, cyl.height, cyl.radius) * 2.0)
+	elif shape is ConvexPolygonShape3D:
+		# Collision baked from a mesh is a ConvexPolygonShape3D, and
+		# that is how most imported levels are built. Measuring only
+		# boxes and spheres meant a baked level measured as NOTHING,
+		# and the out-of-bounds limit quietly fell back to a fixed
+		# number.
+		var convex := shape as ConvexPolygonShape3D
+		var points := convex.get_points()
+		if points.is_empty():
+			return AABB()
+		box = AABB(points[0], Vector3.ZERO)
+		for point in points:
+			box = box.expand(point)
 	else:
 		return AABB()
 	return _transformed_aabb(box, xform)
