@@ -55,12 +55,19 @@ const API_PATH := "res://addons/bugpup/bugpup_api.gd"
 
 @export var out_of_bounds_y := -50.0
 @export var out_of_bounds_radius := 120.0
+# The margin around the level, as a fraction of the level's own
+# size. A body has to get this far past the edge before it counts.
+@export var out_of_bounds_margin := 0.25
 
 @export var stuck_depth := 0.25
 @export var stuck_normal_cancel := 0.5
 
 @export var lag_spike_ms := 120.0
 @export var lag_window := 30
+# The median frame time has to be at least this for a spike to mean
+# anything. A median of zero means the clock is not measuring the
+# frames, and any frame at all would look like a spike.
+@export var lag_min_median_ms := 0.05
 
 @export var softlock_seconds := 25.0
 @export var freeze_seconds := 6.0
@@ -946,7 +953,8 @@ func _physics_process(delta: float) -> void:
 		var sorted := _frame_ms.duplicate()
 		sorted.sort()
 		var median: float = sorted[sorted.size() / 2]
-		if median > 0.0 and frame_ms > median * 4.0:
+		# A median of zero is not a measurement, it is a broken clock.
+		if median >= lag_min_median_ms and frame_ms > median * 4.0:
 			_capture_screenshot("lag_spike")
 			_report({
 				"kind": "lag_spike",
@@ -1265,6 +1273,16 @@ func _shape_aabb(shape: Shape3D, xform: Transform3D) -> AABB:
 		var cyl := shape as CylinderShape3D
 		box = AABB(Vector3(-cyl.radius, -cyl.height * 0.5, -cyl.radius),
 			Vector3(cyl.radius, cyl.height, cyl.radius) * 2.0)
+	elif shape is ConcavePolygonShape3D:
+		# Collision baked from a mesh as a TRIMESH is a
+		# ConcavePolygonShape3D, and that is how most imported levels
+		# are built. Its points are not exposed directly, but the
+		# debug mesh is made from exactly those points.
+		var concave := shape as ConcavePolygonShape3D
+		var points_mesh := concave.get_debug_mesh()
+		if points_mesh == null:
+			return AABB()
+		box = points_mesh.get_aabb()
 	elif shape is ConvexPolygonShape3D:
 		# Collision baked from a mesh is a ConvexPolygonShape3D, and
 		# that is how most imported levels are built. Measuring only
@@ -1412,19 +1430,41 @@ func _check_out_of_bounds(body: Node) -> Dictionary:
 	# number like "120 units from the origin" is a guess about one
 	# game's scale - in a game whose world is 160 units across it
 	# fires on bodies that are safely inside the level.
-	var margin := maxf(ext.size.length() * 0.25, 10.0)
+	var margin := maxf(ext.size.length() * out_of_bounds_margin, 10.0)
 	var grown := ext.grow(margin)
 	if grown.has_point(pos):
 		return {}
-	# Which way did it leave?
+	# Which way did it leave, how far past, and how bad is it?
+	# Falling below the floor is the serious one: the body is gone.
+	# A lateral exit is a lower severity - the level may simply be
+	# bigger than the geometry the agent can see.
 	var d := pos - ext.get_center()
 	var side := "outside"
+	var past := 0.0
+	var severity := "low"
 	if absf(d.y) >= absf(d.x) and absf(d.y) >= absf(d.z):
-		side = "below" if d.y < 0.0 else "above"
+		if d.y < 0.0:
+			side = "below"
+			past = ext.position.y - pos.y
+			severity = "high"
+		else:
+			side = "above"
+			past = pos.y - ext.end.y
+			severity = "medium"
 	elif absf(d.x) >= absf(d.z):
-		side = "to the left" if d.x < 0.0 else "to the right"
+		if d.x < 0.0:
+			side = "to the left"
+			past = ext.position.x - pos.x
+		else:
+			side = "to the right"
+			past = pos.x - ext.end.x
 	else:
-		side = "behind" if d.z < 0.0 else "in front"
+		if d.z < 0.0:
+			side = "behind"
+			past = ext.position.z - pos.z
+		else:
+			side = "in front"
+			past = pos.z - ext.end.z
 	if d.y < 0.0 and pos.y < ext.position.y:
 		# It fell out of the world. Stop watching it, or every
 		# later frame reports the same fall again.
@@ -1432,8 +1472,10 @@ func _check_out_of_bounds(body: Node) -> Dictionary:
 	return {
 		"kind": "out_of_bounds",
 		"body": label,
-		"detail": "%s is %s the level (the level spans %s, the limit is %s)" % [
-			str(pos.round()), side, str(ext.size.round()), str(grown.size.round())],
+		"severity": severity,
+		"detail": "%s is %s the level by %.2f units (%s severity; the level spans %s, the limit is %s)" % [
+			str(pos.round()), side, past, severity,
+			str(ext.size.round()), str(grown.size.round())],
 	}
 
 
@@ -1755,6 +1797,7 @@ func confirm_pending() -> Array:
 			"body": finding.get("body", "?"),
 			"detail": finding.get("detail", ""),
 			"replays": hits,
+			"severity": finding.get("severity", ""),
 			"seen": pending.get("count", 1),
 			"screenshot": pending.get("screenshot", ""),
 		}

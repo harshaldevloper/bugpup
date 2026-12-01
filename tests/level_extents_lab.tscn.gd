@@ -50,9 +50,12 @@ func _build_floor() -> void:
 	var shelf := StaticBody3D.new()
 	shelf.name = "Shelf"
 	var shelf_shape := CollisionShape3D.new()
-	var shelf_box := BoxShape3D.new()
-	shelf_box.size = Vector3(4.0, 1.0, 4.0)
-	shelf_shape.shape = shelf_box
+	# A CONCAVE shape, the way a level's collision is baked when it
+	# is imported from a mesh. The limit has to be measured from a
+	# shape like that too.
+	var shelf_mesh := BoxMesh.new()
+	shelf_mesh.size = Vector3(4.0, 1.0, 4.0)
+	shelf_shape.shape = shelf_mesh.create_trimesh_shape()
 	shelf.add_child(shelf_shape)
 	shelf.position = Vector3(10.0, 0.5, 0.0)
 	add_child(shelf)
