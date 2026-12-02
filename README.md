@@ -24,16 +24,16 @@ is not claimed, not tested, and not shipped yet.
 |---|---|---|
 | `through_wall` | A body passed through a wall. It is tested by **sweeping the body's own collision shape** along the step it just took and asking whether it ended up on the far side of a surface. A ray was used before, and a ray from an old position to the current one cuts the corner of a wall that the body went *around* - so bodies that went past the end of a wall were reported as going through it. A body that was **teleported** is not counted either - a game that respawns a player by setting its position would otherwise look like a wall crossing. | **yes** - planted bug 1, and `tests/wall_sweep_test.gd` |
 | `out_of_bounds` | A body left the world. The limit comes from the **level**: the bounding box of the world's own static collision geometry, grown by a margin. A fixed number like "120 units from the origin" is a guess about one game's scale, and it fires on bodies that are safely inside a level that happens to be small. **2D is not supported** for this detector - a 2D world is measured in pixels - and 2D bodies are not watched at all. | **yes** - planted bug 3, and `tests/level_extents_test.gd` |
-| `jitter` | A body keeps reversing direction while barely moving. That is the classic "stuck on a slope and vibrating" bug. It only fires on a body **the physics engine is moving**: a body moved by its own script, by a tween or by an animation was told to move, so physics cannot have made it jitter. | **yes** - planted bug 2, `tests/animation_test.gd` and `tests/physics_motion_test.gd` |
+| `jitter` | A body is **shaking in place**. Three things have to be true: the body keeps reversing direction while barely moving, the swing is **smaller than the body's own radius**, and the reversals come **several times a second**. The last two are what separate a shaking body from a body that walks and turns around on purpose - that one swings many body-lengths wide and reverses once every few seconds. The reversals are counted **inside the window**, not over the whole run, so a body that reverses slowly never accumulates enough to be called jitter. It only fires on a body **the physics engine is moving**: a body moved by its own script, by a tween or by an animation was told to move, so physics cannot have made it jitter. | **yes** - planted bug 2, `tests/animation_test.gd`, `tests/physics_motion_test.gd` and `tests/jitter_place_test.gd` |
 | `nan_numbers` | A position or velocity became `NaN` or infinite. | **yes** - planted bug 4 |
 | `stuck` | A body is wedged inside a collider: it is deep inside a surface and the collision normals from several sides cancel out. Only checked on `CharacterBody3D`, because that is the only type that reports slide collisions. | **no** - implemented, no planted-bug test |
 | `softlock` | The game stopped making progress. You mark progress points in your own code (see below) and the agent notices when it stops reaching new ones. **It only fires if your code calls `Bugpup.progress()` at least once** - otherwise the agent has no idea what "progress" means for your game. | **no** - implemented, no planted-bug test |
 | `freeze` | A body stopped moving completely for a long time. Three rules keep it honest: the body must have **physics** (a plain `Node3D` moved by its own script is not subject to physics), it must be the body **the bot's input moves**, and it must have travelled a real distance first. A body can also be **opted out** - see below. | **yes** - `tests/freeze_test.gd` |
-| `lag_spike` | One frame took far longer than the others - more than four times the median of the recent frames. | **no** - implemented, no planted-bug test |
+| `lag_spike` | One frame took far longer than the others - more than four times the median of the recent frames. A median of **zero** is not a measurement, it is a broken clock, so nothing is reported against it. The frame time belongs to the engine, not to the inputs, so a spike is looked for during the replay too and can be confirmed. | **yes** - `tests/lag_spike_test.gd` |
 
 That is **eight** detectors, and the table lists every one of them by the
-exact name the plugin reports. Five have a test that proves they work;
-three are implemented but untested.
+exact name the plugin reports. Six have a test that proves they work;
+two are implemented but untested.
 
 ## A finding that came back only sometimes
 
@@ -227,10 +227,11 @@ The main ones:
 | `jitter_flips` | Direction reversals before it counts as jitter | `6` |
 | `jitter_window_frames` | The window those reversals are counted in | `45` |
 | `jitter_max_avg_step` | How far the body may move per frame and still be "barely moving" | `0.25` |
-| `out_of_bounds_y` | Below this height, a body is out of the world | `-50` |
-| `out_of_bounds_radius` | Further than this from the origin, a body is out of the world | `120` |
+| `jitter_min_reversals_per_second` | How often a body has to reverse before it is shaking rather than turning | `3.0` |
+| `out_of_bounds_margin` | How much bigger than the level the limit is | `0.25` |
 | `stuck_depth` | How far a body must be pushed before it counts as stuck | `0.25` |
 | `lag_spike_ms` | A frame slower than this is a lag spike | `120` |
+| `lag_min_median_ms` | The lowest median that can be trusted as a measurement | `0.05` |
 | `softlock_seconds` | This long without new progress is a softlock | `25` |
 | `freeze_seconds` | This long without moving is a freeze | `6` |
 | `replay_attempts` | How many times a finding is replayed | `3` |
@@ -303,11 +304,14 @@ So this test proves two things and no more:
 2. **The same world with the bugs removed produces zero findings**, so
    the false-alarm count is 0, not an estimate.
 
-It does **not** prove the other three detectors work. `stuck`,
-`softlock` and `lag_spike` are implemented and listed above, but this
-test does not exercise them, so they are not claimed here as tested.
+It does **not** prove the other two detectors work. `stuck` and
+`softlock` are implemented and listed above, but this test does not
+exercise them, so they are not claimed here as tested.
 `freeze` has its own test, `tests/freeze_test.gd`, which plants a body
 that really freezes plus three decoys that only look like one.
+`lag_spike` has `tests/lag_spike_test.gd`: a deliberate 150 millisecond
+hitch, a clean scene with no hitch, and a run where the median cannot
+be trusted.
 
 There is a fifth test, `tests/exit_action_test.gd`. It checks that the
 bot never presses an action that takes the player out of the run - a

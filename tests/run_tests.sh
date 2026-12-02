@@ -234,4 +234,22 @@ if [ $PARTIAL_STATUS -ne 0 ]; then
 fi
 
 
+echo ""
+echo "=== the jitter-in-place test ==="
+"$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+	--script res://addons/bugpup/tests/jitter_place_test.gd
+JITTER_PLACE_STATUS=$?
+if [ $JITTER_PLACE_STATUS -ne 0 ]; then
+	exit $JITTER_PLACE_STATUS
+fi
+
+echo ""
+echo "=== the lag-spike test ==="
+"$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+	--script res://addons/bugpup/tests/lag_spike_test.gd
+LAG_SPIKE_STATUS=$?
+if [ $LAG_SPIKE_STATUS -ne 0 ]; then
+	exit $LAG_SPIKE_STATUS
+fi
+
 exit 0

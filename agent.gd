@@ -52,6 +52,14 @@ const API_PATH := "res://addons/bugpup/bugpup_api.gd"
 # reversals to count. A still body moves a fraction of a unit in
 # float noise; an oscillating one travels a real distance.
 @export var jitter_min_path := 0.3
+# Jitter is a body SHAKING IN PLACE, not a body moving. Two extra
+# checks say so, and the old rule's numbers above stay exactly as
+# they were:
+#   - the swing must be smaller than the body's own radius, and
+#   - the reversals must come several times a second.
+# A body that walks and turns around on purpose swings many
+# body-lengths wide and reverses once every few seconds.
+@export var jitter_min_reversals_per_second := 3.0
 
 @export var out_of_bounds_y := -50.0
 @export var out_of_bounds_radius := 120.0
@@ -96,6 +104,7 @@ var _idle_left := 0
 var _elapsed := 0.0
 var _ticks := 0
 var _last_frame_usec := 0
+var _last_frame_ms := 0.0
 var _frame_ms: Array[float] = []
 var _last_progress_usec := 0
 var _seen_progress := false
@@ -462,6 +471,12 @@ func _replay_inputs_and_watch(inputs: Array, target: String) -> bool:
 	while replay_ticks < limit or (not found and replay_ticks < deadline):
 		replay_ticks += 1
 		_replay_ticks = replay_ticks
+		# A lag spike is not about a body, so it is looked for here.
+		if target == "lag_spike":
+			var replay_lag := _check_lag_spike(_last_frame_ms)
+			if not replay_lag.is_empty():
+				found = true
+				break
 		# The frame the recorded inputs are driven on: the offset
 		# from the frame the scene was loaded at. That is what puts
 		# them back in the same place in the game's life - including
@@ -526,6 +541,35 @@ func _drive_replay_input(inputs: Array, index: int, ticks: int) -> int:
 
 
 # --------------------------------------------------------------- bodies
+
+## The lag spike check.
+##
+## One frame that takes far longer than the others is a lag spike: the
+## game hitched. The frame times are the engine's, so this is checked
+## during a replay too - a lag spike that could never be reproduced
+## could never be confirmed.
+##
+## A median of zero is not a measurement, it is a broken clock. If the
+## median cannot be trusted, there is nothing to compare the spike
+## against, and nothing is reported.
+func _check_lag_spike(frame_ms: float) -> Dictionary:
+	if frame_ms <= lag_spike_ms:
+		return {}
+	if _frame_ms.size() < 5:
+		return {}
+	var sorted := _frame_ms.duplicate()
+	sorted.sort()
+	var median: float = sorted[sorted.size() / 2]
+	if median < lag_min_median_ms:
+		return {}
+	if frame_ms <= median * 4.0:
+		return {}
+	return {
+		"kind": "lag_spike",
+		"body": "-",
+		"detail": "frame took %.1fms (median %.1fms)" % [frame_ms, median],
+	}
+
 
 func _watched_bodies() -> Array:
 	# Watch everything that could be broken.
@@ -911,16 +955,19 @@ func _physics_process(delta: float) -> void:
 	var now := Time.get_ticks_usec()
 	var frame_ms := float(now - _last_frame_usec) / 1000.0
 	_last_frame_usec = now
+	_last_frame_ms = frame_ms
+
+	# The frame time belongs to the ENGINE, not to the inputs, so it
+	# is kept during a replay as well.
+	_frame_ms.append(frame_ms)
+	if _frame_ms.size() > lag_window:
+		_frame_ms.remove_at(0)
 
 	if _replaying:
 		# A replay is in progress: it drives the recorded inputs
 		# itself and watches for the finding. The normal loop must
 		# not also press inputs or report anything.
 		return
-
-	_frame_ms.append(frame_ms)
-	if _frame_ms.size() > lag_window:
-		_frame_ms.remove_at(0)
 	_elapsed += delta
 	_ticks += 1
 	# Count the game's frames since the scene was loaded, and note
@@ -949,19 +996,11 @@ func _physics_process(delta: float) -> void:
 		_discover_movers()
 
 	# --- 8. lag spike ---
-	if frame_ms > lag_spike_ms and _frame_ms.size() >= 5:
-		var sorted := _frame_ms.duplicate()
-		sorted.sort()
-		var median: float = sorted[sorted.size() / 2]
-		# A median of zero is not a measurement, it is a broken clock.
-		if median >= lag_min_median_ms and frame_ms > median * 4.0:
-			_capture_screenshot("lag_spike")
-			_report({
-				"kind": "lag_spike",
-				"body": "-",
-				"detail": "frame took %.1fms (median %.1fms)" % [frame_ms, median],
-			})
-			_frame_ms.clear()
+	var lag_finding := _check_lag_spike(frame_ms)
+	if not lag_finding.is_empty():
+		_capture_screenshot("lag_spike")
+		_report(lag_finding)
+		_frame_ms.clear()
 
 	for body in _watched_bodies():
 		if not is_instance_valid(body):
@@ -1104,12 +1143,35 @@ func _check_jitter(body: Node, delta: float, prev_pos: Vector3) -> Dictionary:
 	if step_len > 0.0005 and prev_move.length() > 0.0005:
 		if delta_vec.dot(prev_move) < 0.0 and not bot_drove:
 			flips += 1
+			# WHEN it reversed. The rate of reversal is what tells a
+			# shaking body from a walking one, and the old counter
+			# above only ever adds up.
+			var flip_times: Array = state.get("flip_times", [])
+			flip_times.append(ticks_now())
+			state["flip_times"] = flip_times
 	if step_len > 0.0005:
 		state["prev_move"] = delta_vec
 	var entry := Vector2(step_len, 0.0)
 	window.append(entry)
 	if window.size() > jitter_window_frames:
 		window.remove_at(0)
+	# Where the body WAS over the same window. The window above keeps
+	# how far it moved; this keeps where it went, so the swing can be
+	# measured. It runs alongside the window above, which is not
+	# changed.
+	var path: Array = state.get("path", [])
+	path.append(_position_of(body))
+	if path.size() > jitter_window_frames:
+		path.remove_at(0)
+	state["path"] = path
+	# The reversal times that are still inside the window.
+	var cutoff := ticks_now() - jitter_window_frames
+	var flip_times: Array = state.get("flip_times", [])
+	var kept: Array = []
+	for ft: int in flip_times:
+		if ft >= cutoff:
+			kept.append(ft)
+	state["flip_times"] = kept
 	if flips >= jitter_flips:
 		var moved := 0.0
 		for w: Vector2 in window:
@@ -1121,13 +1183,35 @@ func _check_jitter(body: Node, delta: float, prev_pos: Vector3) -> Dictionary:
 		# at random - which looks exactly like jitter if the only test
 		# is "did the direction change". The path length over the
 		# window is what tells the two apart.
-		if avg < jitter_max_avg_step and moved >= jitter_min_path:
+		# The swing: how wide the body went over the window. A shaking
+		# body stays inside its own size.
+		var swing := 0.0
+		var the_path: Array = state.get("path", [])
+		if the_path.size() >= 2:
+			var lowest: Vector3 = the_path[0]
+			var highest: Vector3 = the_path[0]
+			for p: Vector3 in the_path:
+				lowest = lowest.min(p)
+				highest = highest.max(p)
+			swing = (highest - lowest).length()
+		# The rate: how often the body actually reverses. A body that
+		# walks and turns around on purpose reverses now and then; a
+		# body that is shaking on the spot reverses many times a
+		# second.
+		var recent := 0
+		for ft: int in state.get("flip_times", []):
+			recent += 1
+		var rate := float(recent) * float(Engine.physics_ticks_per_second) \
+				/ float(maxi(1, jitter_window_frames))
+		var radius := _body_radius(body)
+		if avg < jitter_max_avg_step and moved >= jitter_min_path \
+				and swing < radius and rate >= jitter_min_reversals_per_second:
 			_body_state[id] = state
 			return {
 				"kind": "jitter",
 				"body": _body_label(body),
-				"detail": "%d direction reversals in %d frames, avg step %.4f" % [
-					flips, window.size(), avg],
+				"detail": "%d direction reversals in %d frames, avg step %.4f, a swing of %.3f against a body radius of %.3f, %.1f reversals a second" % [
+					flips, window.size(), avg, swing, radius, rate],
 			}
 	state["flips"] = flips
 	state["window"] = window
