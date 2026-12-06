@@ -139,6 +139,7 @@ var _partial_keys := {}
 var _extents := AABB()
 var _extents_scene: Node = null
 var _extents_ready := false
+var _extents_measured_tick := -100
 
 var _replaying := false
 var _finished := false
@@ -809,7 +810,7 @@ func _score_driver_candidates() -> void:
 		# Remember the path too, so the driver can still be recognised
 		# after the scene is reloaded and the instance ids all change.
 		var best_node = _watch_map.get(best, null)
-		if best_node != null and is_instance_valid(best_node):
+		if best_node != null and is_instance_valid(best_node) and best_node.is_inside_tree():
 			_driver_path = String(best_node.get_path())
 
 
@@ -848,7 +849,7 @@ func _is_bot_driven(body: Node) -> bool:
 		return true
 	# The same body, after the scene was reloaded and the instance id
 	# changed. The path is what survives a reload.
-	if _driver_path != "" and String(body.get_path()) == _driver_path:
+	if _driver_path != "" and body.is_inside_tree() and String(body.get_path()) == _driver_path:
 		return true
 	return false
 
@@ -868,6 +869,12 @@ func _velocity_of(body: Node) -> Vector3:
 
 
 func _position_of(body: Node) -> Vector3:
+	# A body the game has taken out of the tree is not anywhere any
+	# more. Reading its global transform used to print an engine error
+	# every single frame, and those errors landed in the game's own
+	# log, where they looked like the game's fault.
+	if not body.is_inside_tree():
+		return Vector3.ZERO
 	if body is Node3D:
 		return (body as Node3D).global_position
 	if body is Node2D:
@@ -1004,6 +1011,9 @@ func _physics_process(delta: float) -> void:
 
 	for body in _watched_bodies():
 		if not is_instance_valid(body):
+			continue
+		# A body the game has removed from the tree is not watched.
+		if not body.is_inside_tree():
 			continue
 		# Capture where the body was BEFORE any check updates its
 		# stored position, so the tunnel check measures real movement.
@@ -1268,10 +1278,15 @@ func _level_extents() -> AABB:
 	var scene := tree.current_scene
 	if scene == null:
 		return AABB()
-	if _extents_scene == scene and _extents_ready:
+	# The level is measured again every now and then, and every
+	# measurement is MERGED into the running box. A platform that
+	# goes up is part of the level at its highest point, and the box
+	# has to know that. The box is never thrown away: it is the level
+	# as the whole run has shown it to be.
+	if _extents_ready and _ticks - _extents_measured_tick < 10:
 		return _extents
+	_extents_measured_tick = _ticks
 	_extents_scene = scene
-	_extents_ready = true
 	var box := AABB()
 	var first := true
 	for node in _all_nodes(scene):
@@ -1279,11 +1294,15 @@ func _level_extents() -> AABB:
 		var have := false
 		if node is CollisionShape3D:
 			var cs := node as CollisionShape3D
-			# Only STATIC geometry is the level. A moving body must
-			# not be able to enlarge the level it is measured against,
-			# or a body that has already left the world would make the
-			# level big enough to contain it.
-			if cs.shape != null and cs.get_parent() is StaticBody3D:
+			# The level is everything the game built to HOLD THINGS
+			# UP: static geometry, and the moving platforms - an
+			# AnimatableBody3D - that every platformer has. A
+			# CHARACTER or a RIGID body must not be able to enlarge
+			# the level it is measured against, or a body that has
+			# already left the world would make the level big enough
+			# to contain it.
+			if cs.shape != null and (cs.get_parent() is StaticBody3D \
+					or cs.get_parent() is AnimatableBody3D):
 				a = _shape_aabb(cs.shape, cs.global_transform)
 				have = true
 		elif node is GridMap:
@@ -1313,10 +1332,15 @@ func _level_extents() -> AABB:
 			first = false
 		else:
 			box = box.merge(a)
-	# The cache has to be FILLED. Returning the box without storing it
-	# meant the second call handed back the empty cached box, and the
-	# limit silently fell back to a fixed number.
-	_extents = box
+	# The box is merged into the running one, so a platform that has
+	# risen is part of the level at its highest point, and a scene
+	# that has changed does not throw the old level away.
+	if not first:
+		if _extents_ready:
+			_extents = _extents.merge(box)
+		else:
+			_extents = box
+	_extents_ready = true
 	return _extents
 
 

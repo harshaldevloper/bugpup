@@ -393,12 +393,16 @@ These are real, and they are not fixed:
 
 Everything here was written by an AI agent working against the Godot
 4.6.3 class documentation and the engine's own output. The test suite
-passes on **both Godot 4.6.3 and 4.7.2**, with identical results.
+passes on **both Godot 4.6.3 and 4.7.2**, with the same findings.
 Every claim in this file was checked by running it:
 
 - the four planted bugs are caught, each with `replays=3`;
 - the clean scene reports nothing;
 - the plugin parses cleanly under `--check-only`;
-- the agent was run against a real game that uses no groups at all.
+- the agent was run against a real game that uses no groups at all;
+- a body on a moving platform is inside the level, and one that walks
+  off the edge is not;
+- a body the game takes out of the tree produces no error, and the
+  finding about a body that fell out of the world still stands.
 
 The reasoning behind each decision is in the comments in the source.

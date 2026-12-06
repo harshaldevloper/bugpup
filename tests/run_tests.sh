@@ -13,6 +13,12 @@
 
 set -uo pipefail
 
+# How many tests ran, and how many there are. The summary is printed on
+# the way out, so a failure still says how far the suite got.
+TESTS_RAN=0
+TESTS_EXPECTED=14
+trap 'echo ""; echo "TESTS: $TESTS_RAN of $TESTS_EXPECTED ran"' EXIT
+
 # This script lives at <project>/addons/bugpup/tests/run_tests.sh
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
@@ -62,6 +68,7 @@ echo "=== the self test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/harness.gd
 STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 
 echo ""
 if [ $STATUS -ne 0 ]; then
@@ -77,6 +84,7 @@ echo "=== the replay test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/replay_test.gd
 REPLAY_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 
 echo ""
 if [ $REPLAY_STATUS -eq 0 ]; then
@@ -95,6 +103,7 @@ echo "=== the freeze test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/freeze_test.gd
 FREEZE_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 
 echo ""
 if [ $FREEZE_STATUS -eq 0 ]; then
@@ -111,6 +120,7 @@ echo "=== the exit action test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/exit_action_test.gd
 EXIT_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 
 echo ""
 if [ $EXIT_STATUS -eq 0 ]; then
@@ -128,6 +138,7 @@ echo "=== the teleport test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/teleport_test.gd
 TELEPORT_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 
 echo ""
 if [ $TELEPORT_STATUS -eq 0 ]; then
@@ -144,6 +155,7 @@ echo "=== the animation test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/animation_test.gd
 ANIMATION_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 
 echo ""
 if [ $ANIMATION_STATUS -eq 0 ]; then
@@ -170,6 +182,7 @@ echo "=== the physics-motion test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/physics_motion_test.gd
 PHYSICS_MOTION_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 
 echo ""
 if [ $PHYSICS_MOTION_STATUS -eq 0 ]; then
@@ -183,6 +196,7 @@ echo "=== the level-extents test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/level_extents_test.gd
 LEVEL_EXTENTS_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 
 echo ""
 if [ $LEVEL_EXTENTS_STATUS -eq 0 ]; then
@@ -196,6 +210,7 @@ echo "=== the wall-sweep test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/wall_sweep_test.gd
 WALL_SWEEP_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 
 echo ""
 if [ $WALL_SWEEP_STATUS -eq 0 ]; then
@@ -209,6 +224,7 @@ echo "=== the partial-reproduction test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/partial_test.gd
 PARTIAL_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 
 echo ""
 if [ $PARTIAL_STATUS -eq 0 ]; then
@@ -239,6 +255,7 @@ echo "=== the jitter-in-place test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/jitter_place_test.gd
 JITTER_PLACE_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 if [ $JITTER_PLACE_STATUS -ne 0 ]; then
 	exit $JITTER_PLACE_STATUS
 fi
@@ -248,8 +265,29 @@ echo "=== the lag-spike test ==="
 "$GODOT_BIN" --headless --path "$PROJECT_DIR" \
 	--script res://addons/bugpup/tests/lag_spike_test.gd
 LAG_SPIKE_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
 if [ $LAG_SPIKE_STATUS -ne 0 ]; then
 	exit $LAG_SPIKE_STATUS
+fi
+
+echo ""
+echo "=== the extents test ==="
+"$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+	--script res://addons/bugpup/tests/extents_test.gd
+EXTENTS_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
+if [ $EXTENTS_STATUS -ne 0 ]; then
+	exit $EXTENTS_STATUS
+fi
+
+echo ""
+echo "=== the out-of-tree test ==="
+"$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+	--script res://addons/bugpup/tests/out_of_tree_test.gd
+OUT_OF_TREE_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
+if [ $OUT_OF_TREE_STATUS -ne 0 ]; then
+	exit $OUT_OF_TREE_STATUS
 fi
 
 exit 0
