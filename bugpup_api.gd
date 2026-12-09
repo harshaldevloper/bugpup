@@ -43,6 +43,16 @@ static func seconds_since_progress() -> float:
 	return float(Time.get_ticks_usec() - _progress_time_usec) / 1000000.0
 
 
+## What the current run covered: the scenes visited, the body the bot
+## drove, how far it travelled, and any warnings.
+##
+## Empty when no session is running.
+static func coverage() -> Dictionary:
+	if _instance and is_instance_valid(_instance):
+		return _instance.call("coverage")
+	return {}
+
+
 ## True while the agent is actively playing the game.
 static func is_running() -> bool:
 	return _instance != null and is_instance_valid(_instance) and _instance.is_active()

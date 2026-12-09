@@ -16,7 +16,7 @@ set -uo pipefail
 # How many tests ran, and how many there are. The summary is printed on
 # the way out, so a failure still says how far the suite got.
 TESTS_RAN=0
-TESTS_EXPECTED=14
+TESTS_EXPECTED=16
 trap 'echo ""; echo "TESTS: $TESTS_RAN of $TESTS_EXPECTED ran"' EXIT
 
 # This script lives at <project>/addons/bugpup/tests/run_tests.sh
@@ -48,7 +48,11 @@ for script in \
 	res://addons/bugpup/tests/freeze_test.gd \
 	res://addons/bugpup/tests/exit_action_test.gd \
 	res://addons/bugpup/tests/teleport_test.gd \
-	res://addons/bugpup/tests/animation_test.gd; do
+	res://addons/bugpup/tests/animation_test.gd \
+	res://addons/bugpup/tests/menu_lab.tscn.gd \
+	res://addons/bugpup/tests/coverage_test.gd \
+	res://addons/bugpup/tests/logger_test.gd \
+	res://addons/bugpup/tests/error_lab.tscn.gd; do
 	if [ ! -f "$PROJECT_DIR/${script#res://}" ]; then
 		echo "  SKIP $script (not present)"
 		continue
@@ -288,6 +292,34 @@ OUT_OF_TREE_STATUS=$?
 TESTS_RAN=$((TESTS_RAN+1))
 if [ $OUT_OF_TREE_STATUS -ne 0 ]; then
 	exit $OUT_OF_TREE_STATUS
+fi
+
+# The coverage test: a report that says "no bugs found" has to say
+# what was PLAYED, and it has to WARN when the run did not really play
+# the game. The menu lab warns; the clean lab must not - a warning on
+# every run would be noise.
+echo ""
+echo "=== the coverage test ==="
+"$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+	--script res://addons/bugpup/tests/coverage_test.gd
+COVERAGE_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
+if [ $COVERAGE_STATUS -ne 0 ]; then
+	exit $COVERAGE_STATUS
+fi
+
+# The logger test: the agent reads the game's OWN errors through the
+# engine's Logger hook (OS.add_logger, Godot 4.5 and later). The error
+# lab's errors must be listed with their counts and their file and
+# line; the clean lab must list nothing.
+echo ""
+echo "=== the logger test ==="
+"$GODOT_BIN" --headless --path "$PROJECT_DIR" \
+	--script res://addons/bugpup/tests/logger_test.gd
+LOGGER_STATUS=$?
+TESTS_RAN=$((TESTS_RAN+1))
+if [ $LOGGER_STATUS -ne 0 ]; then
+	exit $LOGGER_STATUS
 fi
 
 exit 0

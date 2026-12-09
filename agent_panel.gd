@@ -22,6 +22,7 @@ var _run_button: Button
 var _stop_button: Button
 var _status: Label
 var _list: ItemList
+var _coverage_label: Label
 var _clear_button: Button
 var _agent: Node = null
 var _busy := false
@@ -72,6 +73,15 @@ func _ready() -> void:
 	var list_label := Label.new()
 	list_label.text = "Bugs found:"
 	add_child(list_label)
+
+	# The coverage of the last run: what was played, and how far the
+	# bot got. A run that found nothing is only meaningful next to
+	# this - a bot that stood in a menu finds nothing too.
+	_coverage_label = Label.new()
+	_coverage_label.text = ""
+	_coverage_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_coverage_label.modulate = Color(1, 1, 0.75, 0.9)
+	add_child(_coverage_label)
 
 	_list = ItemList.new()
 	_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -173,6 +183,7 @@ func _refresh_reports() -> void:
 		return
 	var files := dir.get_files_at(".")
 	files.sort()
+	_refresh_coverage(files)
 	var found := 0
 	for file in files:
 		if not file.ends_with(".json"):
@@ -195,6 +206,42 @@ func _refresh_reports() -> void:
 	_last_report_count = found
 	if found == 0 and _status.text.begins_with("Finished"):
 		_status.text = "Finished. No confirmed bugs."
+
+
+## Read the newest coverage report and show what the run played.
+##
+## The coverage file is written by EVERY run, including a run that
+## found nothing, so this is never empty for a finished session.
+func _refresh_coverage(files: Array) -> void:
+	var newest := ""
+	for file in files:
+		if file.begins_with("coverage_") and file.ends_with(".json"):
+			newest = file
+	if newest == "":
+		_coverage_label.text = ""
+		return
+	var handle := FileAccess.open(_reports_dir().path_join(newest), FileAccess.READ)
+	if handle == null:
+		_coverage_label.text = ""
+		return
+	var text := handle.get_as_text()
+	handle.close()
+	var parsed = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		_coverage_label.text = ""
+		return
+	var cov: Dictionary = parsed.get("coverage", {})
+	if cov.is_empty():
+		_coverage_label.text = ""
+		return
+	var lines := PackedStringArray()
+	lines.append("Last run: %d scene(s), drove %s, travelled %.2f units." % [
+		int(cov.get("scene_count", 0)),
+		String(cov.get("driver", "none")) if String(cov.get("driver", "")) != "" else "nothing",
+		float(cov.get("driver_travel", 0.0))])
+	for w in cov.get("warnings", []):
+		lines.append("WARNING: %s" % String(w))
+	_coverage_label.text = "\n".join(lines)
 
 
 func _editor_interface() -> EditorInterface:

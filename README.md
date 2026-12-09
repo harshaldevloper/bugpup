@@ -31,6 +31,24 @@ is not claimed, not tested, and not shipped yet.
 | `freeze` | A body stopped moving completely for a long time. Three rules keep it honest: the body must have **physics** (a plain `Node3D` moved by its own script is not subject to physics), it must be the body **the bot's input moves**, and it must have travelled a real distance first. A body can also be **opted out** - see below. | **yes** - `tests/freeze_test.gd` |
 | `lag_spike` | One frame took far longer than the others - more than four times the median of the recent frames. A median of **zero** is not a measurement, it is a broken clock, so nothing is reported against it. The frame time belongs to the engine, not to the inputs, so a spike is looked for during the replay too and can be confirmed. | **yes** - `tests/lag_spike_test.gd` |
 
+## What a report says
+
+Every report carries two things beyond the bugs themselves, because
+"no bugs found" on its own cannot be told apart from "nothing was
+looked at":
+
+- **What the run covered.** The scenes visited, the body the bot
+  drove, and how far that body travelled after its first second in the
+  tree. If the bot never found a body to drive, or the body it drove
+  moved less than **10 units**, the report says so in a **WARNING**.
+  A bot that stood in a menu for sixty seconds finds nothing too, and
+  that is not the same as a clean game.
+- **The game's own errors.** Read through the engine's own Logger hook
+  (`OS.add_logger`, Godot 4.5 and later), so they are the messages the
+  game really printed, with their file and line. The top five are
+  listed. **These are the game's errors, not Bugpup findings**, and
+  they never count against the game.
+
 That is **eight** detectors, and the table lists every one of them by the
 exact name the plugin reports. Six have a test that proves they work;
 two are implemented but untested.
@@ -394,6 +412,13 @@ These are real, and they are not fixed:
 Everything here was written by an AI agent working against the Godot
 4.6.3 class documentation and the engine's own output. The test suite
 passes on **both Godot 4.6.3 and 4.7.2**, with the same findings.
+
+Two tests came with v0.1.11. `tests/coverage_test.gd` runs the agent on
+a **menu-only** scene and on the clean lab: the menu must produce the
+WARNING and the clean lab must not, because a warning on every run
+would be noise. `tests/logger_test.gd` runs it on a lab whose script
+dereferences null every frame: the errors must be listed with their
+counts and their file and line, and the clean lab must list none.
 Every claim in this file was checked by running it:
 
 - the four planted bugs are caught, each with `replays=3`;

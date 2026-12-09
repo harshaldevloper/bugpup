@@ -141,6 +141,165 @@ var _extents_scene: Node = null
 var _extents_ready := false
 var _extents_measured_tick := -100
 
+# --------------------------------------------------------------- logger
+#
+# The game's OWN errors, read through the engine's Logger hook.
+#
+# OS.add_logger was added in Godot 4.5. The Logger class has two
+# virtual methods, per the class reference:
+#
+#   _log_error(function, file, line, code, rationale, editor_notify,
+#              error_type, script_backtraces)
+#   _log_message(message, error)
+#
+# The hook has to be attached BEFORE the error happens: a script error
+# raised before the hook is attached is printed by the engine and
+# never reaches it. That is why this is attached when the agent
+# starts, not when the report is written.
+#
+# These are the GAME'S errors. They are not Bugpup findings and they
+# never count against the game - they are shown so that whoever reads
+# the report can see what the game was printing while it played.
+
+## The errors the game printed, and how many times each was printed.
+var _game_errors := {}
+## The order the errors first appeared in, so the report lists the
+## first ones first rather than in a dictionary's arbitrary order.
+var _game_error_order := []
+## The hook itself.
+var _logger: Logger = null
+
+
+## A Logger that listens to the engine.
+##
+## It is a separate class because the engine calls these two methods
+## directly, and the agent's own file must not carry a nested class
+## that shadows anything.
+class BugpupLogger extends Logger:
+	var owner_agent: Node = null
+
+	func _log_error(function: String, file: String, line: int, code: String,
+			rationale: String, editor_notify: bool, error_type: int,
+			script_backtraces: Array) -> void:
+		if owner_agent != null and is_instance_valid(owner_agent):
+			owner_agent.call("_record_game_error", code, file, line)
+
+	func _log_message(message: String, error: bool) -> void:
+		# Only the engine's own error lines, and only the ones that
+		# carry a file and a line.
+		if not error:
+			return
+		if owner_agent != null and is_instance_valid(owner_agent):
+			owner_agent.call("_record_game_error", message.strip_edges(), "", 0)
+
+
+## Attach the engine's Logger hook, so the game's errors are seen.
+##
+## If the engine has no hook - an older Godot - this does nothing and
+## the report simply has no errors section. That is not a failure: the
+## coverage line is what the report needs, and the errors are extra.
+func _attach_logger() -> void:
+	if _logger != null:
+		return
+	if not OS.has_method("add_logger"):
+		return
+	_logger = BugpupLogger.new()
+	(_logger as BugpupLogger).owner_agent = self
+	OS.add_logger(_logger)
+
+
+## Detach the hook, so the agent leaves nothing behind.
+func _detach_logger() -> void:
+	if _logger == null:
+		return
+	if OS.has_method("remove_logger"):
+		OS.remove_logger(_logger)
+	_logger = null
+
+
+## Record one error the game printed.
+##
+## The key is the error's TEXT plus the file and the line, so the same
+## error in the same place is counted once with a count, and the same
+## text in two different places is two entries.
+func _record_game_error(message: String, file: String, line: int) -> void:
+	if message == "":
+		return
+	var where := file
+	if file != "" and line > 0:
+		where = "%s:%d" % [file, line]
+	var key := "%s|%s" % [message, where]
+	if _game_errors.has(key):
+		_game_errors[key]["count"] = int(_game_errors[key]["count"]) + 1
+		return
+	_game_errors[key] = {
+		"message": message,
+		"file": file,
+		"line": line,
+		"where": where,
+		"count": 1,
+	}
+	_game_error_order.append(key)
+
+
+## The game's own errors, the top few by how often they were printed.
+##
+## These are NOT Bugpup findings. They are what the game printed while
+## it was being played, and they are here so the report says so
+## plainly.
+func game_errors(limit: int = 5) -> Array:
+	var out: Array = []
+	var entries: Array = []
+	for key in _game_error_order:
+		if _game_errors.has(key):
+			entries.append(_game_errors[key])
+	# The most printed first. The order they first appeared in breaks
+	# the ties, so the list is stable from run to run.
+	entries.sort_custom(func(a, b):
+		if int(a.get("count", 0)) == int(b.get("count", 0)):
+			return false
+		return int(a.get("count", 0)) > int(b.get("count", 0)))
+	for i in range(mini(limit, entries.size())):
+		out.append(entries[i])
+	return out
+
+
+## The game's own errors, as the lines a report prints.
+func game_error_lines(limit: int = 5) -> Array:
+	var out: Array = []
+	var errors := game_errors(limit)
+	if errors.is_empty():
+		return out
+	out.append("the game printed these errors (the game's own, NOT Bugpup findings):")
+	for e in errors:
+		out.append("  - %s (%d time(s)) at %s" % [
+			String(e.get("message", "?")), int(e.get("count", 0)),
+			String(e.get("where", "?"))])
+	return out
+
+
+# --------------------------------------------------------------- coverage
+#
+# What the run ACTUALLY covered. A run that reports nothing is only
+# meaningful if you know what it played: a bot that stood in a menu
+# for sixty seconds finds nothing because it never looked, and that
+# looks exactly like a clean game.
+#
+# The scenes visited are recorded by PATH, so a scene that is reloaded
+# is still one scene.
+var _scenes_visited := {}
+# The distance the body the bot drove travelled, in units. The first
+# second after that body enters the tree is ignored (a body that
+# spawns high and falls is not "travelling"), and a teleport does not
+# count (the same rule the tunnel check uses).
+var _driver_travel := 0.0
+var _driver_age := 0
+var _driver_last_pos := Vector3.ZERO
+var _driver_started := false
+# The smallest distance the driven body must travel for the run to
+# count as having played the game.
+const COVERAGE_MIN_TRAVEL := 10.0
+
 var _replaying := false
 var _finished := false
 var _finish_complete := false
@@ -200,11 +359,21 @@ func start() -> void:
 	_partial_keys.clear()
 	_extents_scene = null
 	_extents_ready = false
+	_scenes_visited.clear()
+	_driver_travel = 0.0
+	_driver_age = 0
+	_driver_last_pos = Vector3.ZERO
+	_driver_started = false
 	_replaying = false
 	_seen_progress = false
 	_last_progress_usec = Time.get_ticks_usec()
 	_last_frame_usec = Time.get_ticks_usec()
 	DirAccess.make_dir_recursive_absolute(REPORT_DIR)
+	# The hook goes on BEFORE the first frame, so an error the game
+	# prints in its very first frame is still seen.
+	_attach_logger()
+	_game_errors.clear()
+	_game_error_order.clear()
 	set_physics_process(true)
 	_api_call("register", [self])
 
@@ -213,6 +382,7 @@ func stop() -> void:
 	active = false
 	set_physics_process(false)
 	_release_all()
+	_detach_logger()
 	_api_call("unregister", [self])
 
 
@@ -997,6 +1167,11 @@ func _physics_process(delta: float) -> void:
 
 	_drive_random_input()
 
+	# Record where the run has been, and how far the body the bot
+	# drives has actually gone.
+	_record_scene(scene)
+	_track_driver_travel(delta)
+
 	# Look for actors that move, and work out which body the game is
 	# steering with the agent's inputs.
 	if _ticks % 10 == 0:
@@ -1047,6 +1222,137 @@ func _physics_process(delta: float) -> void:
 
 	if _elapsed >= duration_seconds:
 		finish()
+
+
+# --------------------------------------------------------------- coverage
+
+## Record the scene the run is in, by path.
+##
+## A scene that is reloaded is still one scene, so the paths are the
+## keys and a reload does not add a second entry.
+func _record_scene(scene: Node) -> void:
+	if scene == null or not is_instance_valid(scene):
+		return
+	var path := String(scene.get_path())
+	if _scenes_visited.has(path):
+		return
+	_scenes_visited[path] = {
+		"name": String(scene.name),
+		"type": scene.get_class(),
+	}
+
+
+## How far the body the bot drives has travelled.
+##
+## The rules are the ones the pre-flight uses, and they matter:
+##
+##   - the FIRST SECOND after the body enters the tree is ignored. A
+##     body that spawns high and falls is not "travelling"; it is
+##     arriving. Without this, a respawning game scores a fall as a
+##     journey.
+##   - a TELEPORT does not count. A body that moved much further in
+##     one frame than its own velocity accounts for was put there, not
+##     walked there - the same rule the tunnel check uses, for the
+##     same reason.
+##
+## The travel is measured in the PHYSICS frame. Reading a RigidBody's
+## velocity from the idle frame deadlocks the physics server.
+func _track_driver_travel(delta: float) -> void:
+	var body = _driver_body()
+	if body == null:
+		return
+	var pos := _position_of(body)
+	if not _driver_started:
+		_driver_started = true
+		_driver_last_pos = pos
+		_driver_age = 0
+		return
+	_driver_age += 1
+	var step: float = (pos - _driver_last_pos).length()
+	var expected := 0.0
+	if body is CharacterBody3D or body is CharacterBody2D \
+			or body is RigidBody3D or body is RigidBody2D:
+		expected = _velocity_of(body).length() * maxf(delta, 0.0001)
+	var teleported := step > 0.35 and step > expected * 3.0 + 0.5
+	# The first second after the body enters the tree is ignored.
+	if not teleported and _driver_age > 60:
+		_driver_travel += step
+	_driver_last_pos = pos
+
+
+## The body the bot is driving, right now.
+##
+## The instance id is what the driver scoring remembers, and the path
+## is what survives a scene reload. The path is checked first, because
+## after a reload the instance ids are all new and the id no longer
+## matches anything.
+func _driver_body() -> Node:
+	var tree := get_tree()
+	if tree == null:
+		return null
+	var scene: Node = tree.current_scene
+	if scene != null and _driver_path != "":
+		var by_path := scene.get_node_or_null(NodePath(_driver_path))
+		if by_path != null and is_instance_valid(by_path):
+			return by_path
+	var by_id = _watch_map.get(_driver_id, null)
+	if by_id != null and is_instance_valid(by_id) and by_id.is_inside_tree():
+		return by_id
+	return null
+
+
+## The coverage of this run, as a dictionary.
+##
+## This is what a report carries, so that "no bugs found" can be read
+## as "no bugs found HERE" rather than as "nothing was looked at".
+func coverage() -> Dictionary:
+	var scenes := []
+	for path in _scenes_visited.keys():
+		var info: Dictionary = _scenes_visited[path]
+		scenes.append({
+			"path": path,
+			"name": info.get("name", "?"),
+			"type": info.get("type", "?"),
+		})
+	var driver_name := ""
+	var driver_path := ""
+	var body = _driver_body()
+	if body != null:
+		driver_name = _body_label(body)
+		driver_path = String(body.get_path())
+	var warnings: Array = []
+	# The bot never left a menu: it never found a body to drive, so it
+	# never played the game at all.
+	if driver_name == "":
+		warnings.append("the bot never found a body to drive - it never left a menu")
+	elif _driver_travel < COVERAGE_MIN_TRAVEL:
+		warnings.append("the body the bot drove (%s) travelled only %.2f units - under the %.0f units that count as playing the game" % [
+			driver_name, _driver_travel, COVERAGE_MIN_TRAVEL])
+	if scenes.is_empty():
+		warnings.append("no scene was visited at all")
+	return {
+		"scenes": scenes,
+		"scene_count": scenes.size(),
+		"driver": driver_name,
+		"driver_path": driver_path,
+		"driver_travel": _driver_travel,
+		"min_travel": COVERAGE_MIN_TRAVEL,
+		"warnings": warnings,
+	}
+
+
+## The coverage of this run, as the lines a report prints.
+func coverage_lines() -> Array:
+	var cov := coverage()
+	var out: Array = []
+	out.append("scenes visited: %d" % int(cov.get("scene_count", 0)))
+	for s in cov.get("scenes", []):
+		out.append("  - %s (%s)" % [String(s.get("path", "?")), String(s.get("type", "?"))])
+	out.append("the body the bot drove: %s" % (String(cov.get("driver", "?")) if String(cov.get("driver", "")) != "" else "none"))
+	out.append("its distance travelled after the first second: %.2f units" % float(cov.get("driver_travel", 0.0)))
+	for w in cov.get("warnings", []):
+		out.append("WARNING: %s" % String(w))
+	return out
 
 
 # --------------------------------------------------------------- detectors
@@ -1929,6 +2235,49 @@ func confirm_pending() -> Array:
 	return results
 
 
+## Everything a report says about the run, as lines.
+##
+## The coverage comes first, then the game's own errors. Both are
+## there so that "no bugs found" can be read for what it is: a
+## statement about what was played, not about the whole game.
+func report_lines() -> Array:
+	var out: Array = []
+	out.append("=== WHAT THIS RUN COVERED ===")
+	for line in coverage_lines():
+		out.append(String(line))
+	var errors := game_error_lines(5)
+	if not errors.is_empty():
+		out.append("")
+		for line in errors:
+			out.append(String(line))
+	return out
+
+
+## Write the summary report for the run.
+##
+## Every run writes one, even a run that found nothing. That is the
+## whole point: "no bugs found" has to come with the coverage that
+## says what was played, or it cannot be told apart from a run that
+## never left a menu.
+func _write_coverage_report() -> void:
+	DirAccess.make_dir_recursive_absolute(REPORT_DIR)
+	var stamp := str(Time.get_unix_time_from_system()).replace(".", "_")
+	var path := "%s/coverage_%s.json" % [REPORT_DIR, stamp]
+	var payload := {
+		"coverage": coverage(),
+		# The game's OWN errors, clearly separate from Bugpup's
+		# findings. They are what the game printed while it played.
+		"game_errors": game_errors(5),
+		"confirmed": _confirmed.size(),
+		"partial": _partial.size(),
+		"seed": seed_value,
+	}
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file != null:
+		file.store_string(JSON.stringify(payload, "  "))
+		file.close()
+
+
 func _write_report(entry: Dictionary, pending: Dictionary) -> void:
 	DirAccess.make_dir_recursive_absolute(REPORT_DIR)
 	var stamp := str(Time.get_unix_time_from_system()).replace(".", "_")
@@ -1937,6 +2286,13 @@ func _write_report(entry: Dictionary, pending: Dictionary) -> void:
 		"bug": entry,
 		"inputs": pending.get("inputs", []),
 		"seed": seed_value,
+		# WHAT THE RUN COVERED. A report that says "no bugs" is only
+		# meaningful next to what was actually played, because a bot
+		# that stood in a menu for sixty seconds finds nothing too.
+		"coverage": coverage(),
+		# The game's OWN errors, clearly separate from Bugpup's
+		# findings. They are what the game printed while it played.
+		"game_errors": game_errors(5),
 	}
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file != null:
@@ -1987,5 +2343,6 @@ func finish() -> void:
 		return
 	_finished = true
 	await confirm_pending()
+	_write_coverage_report()
 	stop()
 	_finish_complete = true
