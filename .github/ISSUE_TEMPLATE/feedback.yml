@@ -1,0 +1,83 @@
+name: Tester feedback
+description: Tell the author what Bugpup found in your game, and whether it was real.
+title: "[finding] "
+labels: ["feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing Bugpup. Please fill this in as precisely as you can.
+
+        **Do not put anything private in here.** No passwords, no API keys, no
+        personal details, no internal URLs of your project. If an error message
+        contains something private, remove that part and say what kind of thing
+        it was instead.
+
+  - type: dropdown
+    id: godot-version
+    attributes:
+      label: Godot version
+      description: Which Godot built your game with?
+      options:
+        - 4.6.3
+        - 4.7.2
+        - 4.6.x (another patch)
+        - 4.7.x (another patch)
+        - 4.5.x
+        - 4.4.x
+        - 4.3.x
+        - another version
+        - not sure
+    validations:
+      required: true
+
+  - type: dropdown
+    id: finding-kind
+    attributes:
+      label: Finding kind
+      description: What kind of finding was this?
+      options:
+        - jitter
+        - out_of_bounds
+        - nan_numbers
+        - through_wall
+        - lag_spike
+        - freeze
+        - stuck
+        - softlock
+        - another kind
+    validations:
+      required: true
+
+  - type: input
+    id: body-name
+    attributes:
+      label: The body's name
+      description: The name of the node the finding was about, as Bugpup printed it.
+      placeholder: Player
+    validations:
+      required: true
+
+  - type: dropdown
+    id: verdict
+    attributes:
+      label: Is this finding real?
+      description: Did you see it in the game yourself?
+      options:
+        - real - I saw it happen
+        - false alarm - the game is fine
+        - not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: details
+    attributes:
+      label: Anything else
+      description: >
+        What you saw, how often it happened, how long you played, and anything
+        else that would help. Copy the finding text from the report if you have it.
+      placeholder: |
+        The finding was printed twice in a minute. I played for about ten minutes.
+    validations:
+      required: false
